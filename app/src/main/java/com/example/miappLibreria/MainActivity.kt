@@ -10,14 +10,181 @@ import android.widget.Spinner
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.view.View
+import android.widget.ImageView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import java.io.File
+import android.annotation.SuppressLint
+import android.location.Location
+import android.widget.TextView
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : AppCompatActivity() {
-    val libros = ArrayList<Libro>()
+
+    private lateinit var auth: FirebaseAuth
+
+    //Para emmpezar creo varibles para guardar la ruta de la foto y el archivo donde se hace
+    private var fotoPath: String? = null
+    private var archivoFotoActual: File? = null
+    private lateinit var ivFoto: ImageView
+    private lateinit var tvUbicacion: TextView
+
+    //Permiso para utilizar la cámara:
+    private val pedirPermisoCamara = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { concedido ->
+        if (concedido) {
+            lanzarCamara()
+        } else {
+            Toast.makeText(
+                this,
+                "Sin permiso no puedo hacer la foto",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    //Resultado de la cámara
+    private val hacerFoto = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { exito: Boolean ->
+        val archivo = archivoFotoActual
+
+        if (exito && archivo != null) {
+            fotoPath = archivo.absolutePath
+            ivFoto.setImageBitmap(Fotos.cargar(fotoPath))
+            ivFoto.visibility = View.VISIBLE
+        } else {
+            archivo?.delete()
+        }
+    }
+
+    //Con la función elegirDeGaleria consigo ejecutar la galería y guardar la foto elegida
+    private val elegirDeGaleria = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val ruta = Fotos.copiarDesdeUri(this, uri)
+
+            if (ruta != null) {
+                fotoPath = ruta
+                ivFoto.setImageBitmap(Fotos.cargar(ruta))
+                ivFoto.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    //En clienteUbicacion se guarda el servicio que permite obtener la ubicación
+    private lateinit var clienteUbicacion: FusedLocationProviderClient
+
+    //Aquí se guarda la latitud y la longitud cuando se consiga la ubicación
+    private var latitud: Double? = null
+    private var longitud: Double? = null
+
+    //Y estos son los permisos necesarios para obtener la ubicación
+    private val pedirPermisosUbicacion = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { resultado ->
+        val fina = resultado[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val aproximada = resultado[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+
+        if (fina || aproximada) {
+            obtenerUbicacion()
+        } else {
+            Toast.makeText(
+                this,
+                "Sin permiso no puedo saber dónde estás",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContentView(R.layout.activity_main)
+
+        //Obtengo la instancia de Firebase Authentication y compruebo la sesión
+        auth = FirebaseAuth.getInstance()
+        val usuario = auth.currentUser
+
+        if (usuario == null) {
+            volverAlLogin()
+            return
+        }
+
+        //Conecto con Firestore para recuperar el nombre del usuario registrado
+        val textoSaludo = findViewById<TextView>(R.id.tvSaludoUsuario)
+
+        FirebaseFirestore.getInstance()
+            .collection("usuarios")
+            .document(usuario.uid)
+            .get()
+            .addOnSuccessListener { documento ->
+
+                val nombre = documento.getString("nombre")
+
+                textoSaludo.text = if (!nombre.isNullOrBlank()) {
+                    "¡HOLA  $nombre!"
+                } else {
+                    "Hola"
+                }
+            }
+            .addOnFailureListener {
+                textoSaludo.text = "Hola"
+                Toast.makeText(
+                    this,
+                    "No se ha podido cargar tu perfil",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+
+        //Con este botón cierro la sesión actual y vuelvo al Login
+        findViewById<Button>(R.id.btnCerrarSesion).setOnClickListener {
+            auth.signOut()
+            volverAlLogin()
+        }
+
+        //clienteUbicacion sirve para el servicio que me permite obtener la ubicación
+        clienteUbicacion = LocationServices.getFusedLocationProviderClient(this)
+
+        //Texto donde se mostran las coordenadas:
+        tvUbicacion = findViewById(R.id.tvUbicacion)
+
+        //Con ivFoto se enlaza la imagen donde se mostrará la foto
+        ivFoto = findViewById(R.id.ivFoto)
+
+        //Y con el siguiente bloque se logra que la cámara se abra al pulsar el botón
+        findViewById<Button>(R.id.btnFoto).setOnClickListener {
+            pulsarBotonFoto()
+        }
+
+        //btnGaleria para abrir la galeria
+        findViewById<Button>(R.id.btnGaleria).setOnClickListener {
+            elegirDeGaleria.launch(
+                androidx.activity.result.PickVisualMediaRequest(
+                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                )
+            )
+        }
+
+        //btnUbicacion permite obtener la ubicación al pulsar el botón
+        findViewById<Button>(R.id.btnUbicacion).setOnClickListener {
+            pulsarBotonUbicacion()
+        }
+
+        //Aqui creo la variable baseDatos para acceder a la base de datos y así poder utilzar sus funciones
+        val baseDatos = AppDatabase.obtener(this)
         val spinner = findViewById<Spinner>(R.id.spinner)
 
         val generos = arrayOf(
@@ -26,7 +193,8 @@ class MainActivity : AppCompatActivity() {
             "Misterio",
             "Ciencia ficción",
             "Romance",
-            "Terror"
+            "Terror",
+            "Acción"
         )
 
         val adaptador = ArrayAdapter(
@@ -42,15 +210,15 @@ class MainActivity : AppCompatActivity() {
         spinner.adapter = adaptador
 
         val campoTitulo = findViewById<EditText>(R.id.editTextText)
+        val campoAutor = findViewById<EditText>(R.id.editTextText2)
         val campoDescripcion = findViewById<EditText>(R.id.editTextDescripcion)
         val botonGuardar = findViewById<Button>(R.id.button)
+        val botonVerLibros = findViewById<Button>(R.id.button2)
 
         botonGuardar.setOnClickListener {
             val titulo = campoTitulo.text.toString().trim()
 
-            /*Con estas condiciones logro que en el caso de que no se ponga ni el nombre ni el autor
-            * del libro se muestren los mensajes dentro de los if, si se cumple pues se ejecutan los else
-            * y se guarda todo correctamente*/
+            //Con las siguientes condiciones compruebo que se escriben el nombre y el autor del libro
             if (titulo.isEmpty()) {
                 Toast.makeText(
                     this,
@@ -58,7 +226,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.LENGTH_SHORT
                 ).show()
             } else {
-                val campoAutor = findViewById<EditText>(R.id.editTextText2)
+
                 val autor = campoAutor.text.toString().trim()
 
                 if (autor.isEmpty()) {
@@ -68,46 +236,148 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
+
                     val genero = spinner.selectedItem.toString()
                     val descripcion = campoDescripcion.text.toString().trim()
 
-                    //Guardamos el libro con sus cuatro datos
-                    libros.add(Libro(titulo, autor, genero, descripcion))
+                    val libro = Libro(
+                        titulo = titulo,
+                        autor = autor,
+                        genero = genero,
+                        descripcion = descripcion,
+                        latitud = latitud,
+                        longitud = longitud,
+                        fotoPath = fotoPath
+                    )
 
-                    Toast.makeText(
-                        this,
-                        "Libro guardado: $titulo",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    //Este bloque sirve para guardar el libro en la base de datos y después limpiar los campos
+                    lifecycleScope.launch {
+                        baseDatos.libroDao().insertar(libro)
 
-                    campoTitulo.text.clear()
-                    campoAutor.text.clear()
-                    campoDescripcion.text.clear()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Libro guardado: $titulo",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                        campoTitulo.text.clear()
+                        campoAutor.text.clear()
+                        campoDescripcion.text.clear()
+
+                        //Limpio la foto y la ubicación para el siguiente libro
+                        fotoPath = null
+                        latitud = null
+                        longitud = null
+
+                        ivFoto.setImageDrawable(null)
+                        ivFoto.visibility = View.GONE
+
+                        tvUbicacion.text = ""
+                    }
                 }
             }
-
         }
-
-        val botonVerLibros = findViewById<Button>(R.id.button2)
 
         botonVerLibros.setOnClickListener {
-            val titulos = libros.joinToString("|||") { it.titulo }
-            val autores = libros.joinToString("|||") { it.autor }
-            val generos = libros.joinToString("|||") { it.genero }
-            val descripciones = libros.joinToString("|||") { it.descripcion }
-
-            val intent = Intent(this, ListaLibrosActivity::class.java)
-            intent.putExtra("titulos", titulos)
-            intent.putExtra("autores", autores)
-            intent.putExtra("generos", generos)
-            intent.putExtra("descripciones", descripciones)
-
-            startActivity(intent)
+            startActivity(
+                Intent(
+                    this,
+                    ListaLibrosActivity::class.java
+                )
+            )
         }
+
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+            )
+            v.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                systemBars.bottom
+            )
             insets
         }
+    }
+
+    //Esta función permite volver al Login sin conservar las pantallas anteriores
+    private fun volverAlLogin() {
+        val intent = Intent(this, LoginActivity::class.java)
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        startActivity(intent)
+    }
+
+    //Comprobación de permiso para utilizar la cámara:
+    private fun pulsarBotonFoto() {
+        val permiso = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        )
+
+        if (permiso == PackageManager.PERMISSION_GRANTED) {
+            lanzarCamara()
+        } else {
+            pedirPermisoCamara.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    //Creo el archivo donde se guardará la foto y abro la cámara
+    private fun lanzarCamara() {
+        val archivo = Fotos.crearArchivo(this)
+        archivoFotoActual = archivo
+        hacerFoto.launch(Fotos.uriDe(this, archivo))
+    }
+
+    //Permisos para obtener la ubicación
+    private fun tienePermisoUbicacion(): Boolean {
+        val fina = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+
+        val aprox = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+
+        return fina == PackageManager.PERMISSION_GRANTED ||
+                aprox == PackageManager.PERMISSION_GRANTED
+    }
+
+    //Compruebo los permisos y pido la ubicación
+    private fun pulsarBotonUbicacion() {
+        if (tienePermisoUbicacion()) {
+            obtenerUbicacion()
+        } else {
+            pedirPermisosUbicacion.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun obtenerUbicacion() {
+        clienteUbicacion
+            .getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+            .addOnSuccessListener { ubicacion: Location? ->
+                if (ubicacion != null) {
+                    latitud = ubicacion.latitude
+                    longitud = ubicacion.longitude
+
+                    tvUbicacion.text = "Ubicación: " +
+                            "%.4f".format(ubicacion.latitude) +
+                            ", " + "%.4f".format(ubicacion.longitude)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "No se ha podido obtener la ubicación",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
     }
 }
