@@ -6,9 +6,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import android.widget.ImageView
+import java.io.File
 
 class LibroAdapter(
-    private val libros: List<Libro>
+    private val libros: List<Libro>,
+    private val alMantenerPulsado: (Libro) -> Unit
 ) : RecyclerView.Adapter<LibroAdapter.LibroViewHolder>() {
 
     class LibroViewHolder(itemView: View) :
@@ -16,6 +19,7 @@ class LibroAdapter(
 
         val textoTitulo: TextView = itemView.findViewById(R.id.textoTitulo)
         val textoAutor: TextView = itemView.findViewById(R.id.textoAutor)
+        val imagenLibro: ImageView = itemView.findViewById(R.id.imagenLibro)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): LibroViewHolder {
@@ -32,10 +36,27 @@ class LibroAdapter(
         holder.textoTitulo.text = libro.titulo
         holder.textoAutor.text = libro.autor
 
-        /*Con las siguientes lineas hago que al pulsar el libro dentro de lista se muestren los
-        *detalles de este es decir que se ejecuta el activity DetalleLibro que he creado para ver
-        * más inormación del libro que se seleccione en ese momento*/
+        //He creado este if para que la foto del libro se muestre tambien en la lista
+        //y no solo dentro de los detalles del libro, solo en el caso de que haya una foto guardada
+        if (!libro.fotoPath.isNullOrEmpty() && File(libro.fotoPath).exists()) {
+            val bitmap = Fotos.cargar(libro.fotoPath)
+
+            if (bitmap != null) {
+                holder.imagenLibro.setImageBitmap(bitmap)
+                holder.imagenLibro.visibility = View.VISIBLE
+            } else {
+                holder.imagenLibro.setImageDrawable(null)
+                holder.imagenLibro.visibility = View.GONE
+            }
+        } else {
+            holder.imagenLibro.setImageDrawable(null)
+            holder.imagenLibro.visibility = View.GONE
+        }
+
         holder.itemView.setOnClickListener {
+
+            //Aquí he creado un intent para abrir la pantalla donde se pueden ver los detalles del
+            //libro que se haya seleccionado
             val intent = Intent(
                 holder.itemView.context,
                 DetalleLibroActivity::class.java
@@ -46,8 +67,17 @@ class LibroAdapter(
             intent.putExtra("autor", libro.autor)
             intent.putExtra("genero", libro.genero)
             intent.putExtra("descripcion", libro.descripcion)
+            intent.putExtra("latitud", libro.latitud)
+            intent.putExtra("longitud", libro.longitud)
+            intent.putExtra("fotoPath", libro.fotoPath)
 
             holder.itemView.context.startActivity(intent)
+        }
+
+        //Este bloque de código sirve para saber cuando se mantiene pulsado un libro
+        holder.itemView.setOnLongClickListener {
+            alMantenerPulsado(libro)
+            true
         }
     }
 

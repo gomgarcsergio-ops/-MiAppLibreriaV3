@@ -1,0 +1,185 @@
+package com.example.miappLibreria
+
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import com.example.miappLibreria.data.RetrofitClient
+import kotlinx.coroutines.launch
+
+class DetalleLibroOnlineActivity : AppCompatActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_detalle_libro_online)
+
+        val textoTitulo = findViewById<TextView>(R.id.textoTituloDetalle)
+        val imagenPortada = findViewById<ImageView>(R.id.imagenPortadaDetalle)
+        val progreso = findViewById<ProgressBar>(R.id.progresoDetalle)
+        val textoDescripcion = findViewById<TextView>(R.id.textoDescripcionDetalle)
+        val botonVolver = findViewById<Button>(R.id.botonVolverDetalle)
+        val botonFavorito = findViewById<Button>(R.id.botonFavoritoDetalle)
+
+        //Aquí creo el ViewModel para que se pueda acceder a los datos guardados a través del repositorio
+        val viewModel = ViewModelProvider(this)[LibrosOnlineViewModel::class.java]
+
+        val claveLibro = intent.getStringExtra("claveLibro")
+        val tituloLibro = intent.getStringExtra("tituloLibro")
+
+        textoTitulo.text = tituloLibro ?: "Detalle del libro"
+
+        botonVolver.setOnClickListener {
+            finish()
+        }
+
+        if (claveLibro == null) {
+            textoDescripcion.text = "No se ha podido identificar el libro"
+            botonFavorito.isEnabled = false
+            return
+        }
+
+        //Se consulta el estado del favorito para mostrar el texto correcto en el botón
+        viewModel.obtenerLibroGuardado(claveLibro) { libroGuardado ->
+            botonFavorito.text = if (libroGuardado?.favorito == true) {
+                "Quitar de favoritos"
+            } else {
+                "Añadir a favoritos"
+            }
+        }
+
+        //Aquí permito guardar un favorito aunque todavía no existan sus datos en Room
+        botonFavorito.setOnClickListener {
+            viewModel.obtenerLibroGuardado(claveLibro) { libroActual ->
+
+                val libro = libroActual ?: LibroOnlineGuardado(
+                    key = claveLibro,
+                    titulo = tituloLibro ?: "Título desconocido",
+                    autores = "Autor desconocido",
+                    fechaPublicacion = null
+                )
+
+                val nuevoEstado = !libro.favorito
+
+                viewModel.guardarDetalle(
+                    libro.copy(favorito = nuevoEstado)
+                )
+
+                botonFavorito.text = if (nuevoEstado) {
+                    "Quitar de favoritos"
+                } else {
+                    "Añadir a favoritos"
+                }
+            }
+        }
+
+        val idLibro = claveLibro.substringAfterLast("/")
+
+        lifecycleScope.launch {
+            progreso.visibility = View.VISIBLE
+
+            try {
+                val detalle = RetrofitClient.api.obtenerDetalle(idLibro)
+
+                val descripcionRecibida = when {
+                    detalle.description == null -> null
+                    detalle.description.isJsonPrimitive ->
+                        detalle.description.asString
+                    detalle.description.isJsonObject ->
+                        detalle.description.asJsonObject.get("value")?.asString
+                    else -> null
+                }
+
+                val portadaRecibida = detalle.covers?.firstOrNull()
+
+                //Conservo los datos anteriores si la API no devuelve alguno
+                viewModel.obtenerLibroGuardado(claveLibro) { libroGuardado ->
+
+                    val libroParaGuardar = if (libroGuardado != null) {
+                        libroGuardado.copy(
+                            descripcion = descripcionRecibida
+                                ?: libroGuardado.descripcion,
+                            portadaId = portadaRecibida
+                                ?: libroGuardado.portadaId
+                        )
+                    } else {
+                        LibroOnlineGuardado(
+                            key = claveLibro,
+                            titulo = tituloLibro ?: "Título desconocido",
+                            autores = "Autor desconocido",
+                            fechaPublicacion = null,
+                            descripcion = descripcionRecibida,
+                            portadaId = portadaRecibida
+                        )
+                    }
+
+                    viewModel.guardarDetalle(libroParaGuardar)
+
+                    //Actualizo el botón con el estado del favorito guardado
+                    botonFavorito.text = if (libroParaGuardar.favorito) {
+                        "Quitar de favoritos"
+                    } else {
+                        "Añadir a favoritos"
+                    }
+
+                    val texto = descripcionRecibida
+                        ?: "No hay descripción disponible."
+
+                    val temas = detalle.subjects?.take(10)?.joinToString(", ")
+
+                    textoDescripcion.text = if (temas.isNullOrEmpty()) {
+                        texto
+                    } else {
+                        "$texto\n\nTemas: $temas"
+                    }
+
+                    val idPortada = libroParaGuardar.portadaId
+
+                    if (idPortada != null) {
+                        val urlPortada =
+                            "https://covers.openlibrary.org/b/id/$idPortada-L.jpg"
+
+                        com.bumptech.glide.Glide.with(this@DetalleLibroOnlineActivity)
+                            .load(urlPortada)
+                            .into(imagenPortada)
+                    }
+                }
+            } catch (e: Exception) {
+                //Si falla Internet, intento mostrar los datos que ya estaban guardados en Room
+                viewModel.obtenerLibroGuardado(claveLibro) { libroGuardado ->
+
+                    if (libroGuardado != null) {
+                        textoDescripcion.text = libroGuardado.descripcion
+                            ?: "No hay descripción guardada para este libro"
+
+                        botonFavorito.text = if (libroGuardado.favorito) {
+                            "Quitar de favoritos"
+                        } else {
+                            "Añadir a favoritos"
+                        }
+
+                        val idPortada = libroGuardado.portadaId
+
+                        if (idPortada != null) {
+                            val urlPortada =
+                                "https://covers.openlibrary.org/b/id/$idPortada-L.jpg"
+
+                            com.bumptech.glide.Glide.with(this@DetalleLibroOnlineActivity)
+                                .load(urlPortada)
+                                .into(imagenPortada)
+                        }
+                    } else {
+                        textoDescripcion.text =
+                            "No hay detalles guardados para este libro. Conéctate a Internet para consultarlos"
+                    }
+                }
+            } finally {
+                progreso.visibility = View.GONE
+            }
+        }
+    }
+}

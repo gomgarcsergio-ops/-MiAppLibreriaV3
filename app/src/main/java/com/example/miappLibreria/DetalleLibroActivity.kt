@@ -4,6 +4,10 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import android.net.Uri
+import android.view.View
+import android.widget.ImageView
+import java.io.File
 
 class DetalleLibroActivity : AppCompatActivity() {
 
@@ -29,8 +33,28 @@ class DetalleLibroActivity : AppCompatActivity() {
         textoGenero.text = "Género: ${genero ?: "Sin género"}"
         textoDescripcion.text = "Descripción: ${descripcion ?: "Sin descripción"}"
 
-        /*En esta ultima linea he creado la variable botonVolver para que se pueda volver a la ventana
-        anterior, es decir a la de lista*/
+        val latitud = intent.getDoubleExtra("latitud", Double.NaN)
+        val longitud = intent.getDoubleExtra("longitud", Double.NaN)
+        val fotoPath = intent.getStringExtra("fotoPath")
+
+        val imagenDetalleFoto = findViewById<ImageView>(R.id.imagenDetalleFoto)
+        val textoDetalleUbicacion = findViewById<TextView>(R.id.textoDetalleUbicacion)
+
+        //Con las siguientes condiciones se muestra la foto si existe:
+        if (!fotoPath.isNullOrEmpty() && File(fotoPath).exists()) {
+            imagenDetalleFoto.setImageURI(Uri.fromFile(File(fotoPath)))
+            imagenDetalleFoto.visibility = View.VISIBLE
+        } else {
+            imagenDetalleFoto.visibility = View.GONE
+        }
+
+        //Muestra las coordenadas si se han guardado
+        if (!latitud.isNaN() && !longitud.isNaN()) {
+            textoDetalleUbicacion.text = "Latitud: $latitud\nLongitud: $longitud"
+        } else {
+            textoDetalleUbicacion.text = "Ubicación no disponible"
+        }
+
         val botonVolver = findViewById<Button>(R.id.botonVolverDetalle)
 
         botonVolver.setOnClickListener {
